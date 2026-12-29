@@ -256,8 +256,16 @@
     .filters {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
       margin-bottom: 18px;
+    }
+
+    .filter-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
     }
 
     .filter-btn {
@@ -278,11 +286,28 @@
       border-color: var(--text);
     }
 
+    .sync-status {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
     /* PC Grid */
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
       gap: 16px;
+    }
+
+    .empty-state {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 40px 20px;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 20px;
+      color: var(--muted);
+      font-size: 0.95rem;
     }
 
     .pc-card {
@@ -550,7 +575,7 @@
           <span class="nitt-badge">NIT Trichy</span>
           <h1>Octagon Computer Centre</h1>
         </div>
-        <p>Live seat tracker across all Octagon labs — see free PCs, set timed breaks, and reserve ahead.</p>
+        <p>Live seat tracker powered by Amazon DynamoDB — synced across all devices.</p>
       </div>
       <div class="header-controls">
         <button class="pill-btn" id="theme-toggle" onclick="toggleTheme()">🌙 Dark Mode</button>
@@ -558,7 +583,7 @@
       </div>
     </header>
 
-    <!-- Multiple Lab Tabs -->
+    <!-- Dynamically populated from DynamoDB -->
     <nav class="lab-tabs" id="lab-tabs"></nav>
 
     <section class="stats">
@@ -581,14 +606,19 @@
     </section>
 
     <div class="filters">
-      <button class="filter-btn active" data-filter="ALL">All Statuses</button>
-      <button class="filter-btn" data-filter="FREE">Free</button>
-      <button class="filter-btn" data-filter="IN_USE">In Use</button>
-      <button class="filter-btn" data-filter="ON_BREAK">On Break</button>
-      <button class="filter-btn" data-filter="RESERVED">Reserved</button>
+      <div class="filter-group">
+        <button class="filter-btn active" data-filter="ALL">All Statuses</button>
+        <button class="filter-btn" data-filter="FREE">Free</button>
+        <button class="filter-btn" data-filter="IN_USE">In Use</button>
+        <button class="filter-btn" data-filter="ON_BREAK">On Break</button>
+        <button class="filter-btn" data-filter="RESERVED">Reserved</button>
+      </div>
+      <span class="sync-status" id="sync-status">Connecting to DynamoDB...</span>
     </div>
 
-    <main class="grid" id="pc-grid"></main>
+    <main class="grid" id="pc-grid">
+      <div class="empty-state">Loading live systems from OctagonPCs database...</div>
+    </main>
   </div>
 
   <!-- Sign-In Authorization Modal -->
@@ -654,21 +684,13 @@
   <div class="toast" id="toast"></div>
 
   <script>
-    // Optional: paste your AWS Lambda Function URL here later in Step 4
+    // PASTE your AWS Lambda Function URL inside the quotes below:
     const API_URL = "https://ldg7f66kixcvkg422u24eeb4fm0xtiuy.lambda-url.ap-south-1.on.aws/";
 
-    const STORAGE_KEY = "octagon_pcs_v3";
     const USER_KEY = "octagon_user_v1";
     const THEME_KEY = "octagon_theme_v1";
 
-    // Edit lab names or PC counts anytime right here
-    const LABS = [
-      { id: "main", name: "Main Computing Lab", count: 8 },
-      { id: "design", name: "CAD / Design Lab", count: 6 },
-      { id: "software", name: "Software Lab", count: 6 },
-      { id: "project", name: "Project Lab", count: 4 },
-    ];
-
+    let pcs = [];
     let activeLab = "ALL";
     let activeFilter = "ALL";
     let modalState = { pcId: null, mode: null };
@@ -761,14 +783,26 @@
       return true;
     }
 
-    // Lab Tabs
+    // Dynamically build Lab Tabs from DynamoDB data
     function renderLabTabs() {
       const tabs = document.getElementById("lab-tabs");
-      const allBtn = `<button class="lab-tab ${activeLab === "ALL" ? "active" : ""}" onclick="setLab('ALL')">All Labs</button>`;
-      const labBtns = LABS.map(
-        (lab) =>
-          `<button class="lab-tab ${activeLab === lab.id ? "active" : ""}" onclick="setLab('${lab.id}')">${lab.name}</button>`
-      ).join("");
+      const uniqueLabs = [];
+      const seen = new Set();
+
+      pcs.forEach((pc) => {
+        if (!seen.has(pc.labId)) {
+          seen.add(pc.labId);
+          uniqueLabs.push({ id: pc.labId, name: pc.labName });
+        }
+      });
+
+      const allBtn = `<button class="lab-tab ${activeLab === "ALL" ? "active" : ""}" onclick="setLab('ALL')">All Labs (${pcs.length})</button>`;
+      const labBtns = uniqueLabs
+        .map(
+          (lab) =>
+            `<button class="lab-tab ${activeLab === lab.id ? "active" : ""}" onclick="setLab('${lab.id}')">${lab.name}</button>`
+        )
+        .join("");
       tabs.innerHTML = allBtn + labBtns;
     }
 
@@ -778,58 +812,45 @@
       render();
     }
 
-    // PC Data
-    function createInitialPCs() {
-      const pcs = [];
-      LABS.forEach((lab) => {
-        for (let i = 1; i <= lab.count; i++) {
-          const num = String(i).padStart(2, "0");
-          const prefix = lab.id.toUpperCase().slice(0, 3);
-          pcs.push({
-            pc_id: `${prefix}-${num}`,
-            labId: lab.id,
-            labName: lab.name,
-            status: "FREE",
-            ownerName: "",
-            ownerRoll: "",
-            note: "",
-            breakUntil: null,
-          });
-        }
-      });
+    // Read master PC list from DynamoDB via Lambda (GET)
+    async function loadFromCloud() {
+      const syncEl = document.getElementById("sync-status");
+      if (!API_URL) {
+        syncEl.textContent = "Add your Lambda Function URL in API_URL";
+        document.getElementById("pc-grid").innerHTML =
+          `<div class="empty-state">Missing <strong>API_URL</strong> in <code>index.html</code>. Paste your AWS Lambda Function URL to load live PCs from DynamoDB.</div>`;
+        return;
+      }
 
-      // Seed a few sample states across different labs
-      pcs[1] = { ...pcs[1], status: "IN_USE", ownerName: "Karthik", ownerRoll: "106124042" };
-      pcs[3] = {
-        ...pcs[3],
-        status: "ON_BREAK",
-        ownerName: "Meera",
-        ownerRoll: "110125019",
-        breakUntil: Date.now() + 14 * 60 * 1000,
-      };
-      pcs[9] = {
-        ...pcs[9],
-        status: "RESERVED",
-        ownerName: "Rohan",
-        ownerRoll: "108124077",
-        note: "3:00 PM - 4:00 PM",
-      };
-      pcs[15] = { ...pcs[15], status: "IN_USE", ownerName: "Ananya", ownerRoll: "111125012" };
-      return pcs;
-    }
-
-    let pcs = loadLocalPCs();
-
-    function loadLocalPCs() {
       try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) return JSON.parse(saved);
-      } catch {}
-      return createInitialPCs();
+        const res = await fetch(API_URL);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          pcs = data;
+          const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          syncEl.textContent = `● Synced with DynamoDB (${nowStr})`;
+          renderLabTabs();
+          render();
+        }
+      } catch (e) {
+        console.error("Failed to load from DynamoDB:", e);
+        syncEl.textContent = "⚠️ Could not reach DynamoDB";
+      }
     }
 
-    function saveLocalPCs() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(pcs));
+    // Save a single PC update back to DynamoDB via Lambda (POST)
+    async function savePCToCloud(pc) {
+      if (!API_URL) return;
+      try {
+        await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(pc),
+        });
+      } catch (e) {
+        showToast("Failed to save update to DynamoDB.");
+      }
     }
 
     function canModifyPC(pc) {
@@ -838,7 +859,7 @@
       return pc.ownerRoll === currentUser.roll;
     }
 
-    function updateStatus(pcId, status, extra = {}) {
+    async function updateStatus(pcId, status, extra = {}) {
       if (!requireAuth()) return;
       const pc = pcs.find((p) => p.pc_id === pcId);
       if (!pc) return;
@@ -864,16 +885,8 @@
         showToast(`${pcId} updated to ${status.replace("_", " ")}.`);
       }
 
-      saveLocalPCs();
       render();
-
-      if (API_URL) {
-        fetch(API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(pc),
-        }).catch(() => {});
-      }
+      await savePCToCloud(pc);
     }
 
     function openActionModal(pcId, mode) {
@@ -927,8 +940,8 @@
 
     function render() {
       const now = Date.now();
-      let changed = false;
 
+      // Auto-release expired breaks in DynamoDB too
       pcs.forEach((pc) => {
         if (pc.status === "ON_BREAK" && pc.breakUntil && pc.breakUntil <= now) {
           pc.status = "FREE";
@@ -936,22 +949,32 @@
           pc.ownerRoll = "";
           pc.note = "";
           pc.breakUntil = null;
-          changed = true;
+          savePCToCloud(pc);
         }
       });
-      if (changed) saveLocalPCs();
 
-      // Filter by selected lab first so stats reflect the current lab
       const labPCs = activeLab === "ALL" ? pcs : pcs.filter((p) => p.labId === activeLab);
 
       const counts = { FREE: 0, IN_USE: 0, ON_BREAK: 0, RESERVED: 0 };
-      labPCs.forEach((pc) => counts[pc.status]++);
+      labPCs.forEach((pc) => {
+        if (counts[pc.status] !== undefined) counts[pc.status]++;
+      });
       Object.keys(counts).forEach((k) => {
         document.getElementById(`count-${k}`).textContent = counts[k];
       });
 
       const visible = activeFilter === "ALL" ? labPCs : labPCs.filter((p) => p.status === activeFilter);
       const grid = document.getElementById("pc-grid");
+
+      if (pcs.length === 0) {
+        grid.innerHTML = `<div class="empty-state">No computers found in DynamoDB yet. Run the <code>{ "action": "seed" }</code> test in Lambda!</div>`;
+        return;
+      }
+
+      if (visible.length === 0) {
+        grid.innerHTML = `<div class="empty-state">No systems match this filter right now.</div>`;
+        return;
+      }
 
       grid.innerHTML = visible
         .map((pc) => {
@@ -1012,9 +1035,11 @@
     });
 
     renderAuthHeader();
-    renderLabTabs();
-    render();
-    setInterval(render, 1000);
+    loadFromCloud();
+    setInterval(loadFromCloud, 15000);
+    setInterval(() => {
+      if (pcs.length > 0) render();
+    }, 1000);
   </script>
 </body>
 </html>
