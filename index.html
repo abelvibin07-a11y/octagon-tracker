@@ -6,7 +6,6 @@
   <title>Octagon Computer Centre — NIT Trichy</title>
   <style>
     :root {
-      /* NIT Trichy Light Palette: Maroon + Warm Cream + Soft Gold */
       --nitt-maroon: #7a1c1c;
       --nitt-maroon-soft: #962828;
       --nitt-gold: #c9971c;
@@ -19,7 +18,6 @@
       --border: #e2d6cc;
       --shadow: 0 6px 20px rgba(74, 20, 20, 0.06);
 
-      /* Status colors */
       --free: #126b51;
       --free-bg: #dcf3eb;
       --in-use: #8e1d2e;
@@ -31,7 +29,6 @@
     }
 
     [data-theme="dark"] {
-      /* NIT Trichy Dark Palette */
       --nitt-maroon: #b83b3b;
       --nitt-maroon-soft: #cf4e4e;
       --nitt-gold: #e5b84b;
@@ -74,7 +71,6 @@
       margin: 0 auto;
     }
 
-    /* Header */
     header {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -181,7 +177,6 @@
       text-decoration: underline;
     }
 
-    /* Lab Selector Tabs */
     .lab-tabs {
       display: flex;
       flex-wrap: wrap;
@@ -217,7 +212,6 @@
       color: #fff;
     }
 
-    /* Stats */
     .stats {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -252,7 +246,6 @@
     .val-break { color: var(--break); }
     .val-reserved { color: var(--reserved); }
 
-    /* Filters */
     .filters {
       display: flex;
       flex-wrap: wrap;
@@ -292,7 +285,6 @@
       color: var(--muted);
     }
 
-    /* PC Grid */
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -383,7 +375,6 @@
       gap: 8px;
     }
 
-    /* High-contrast, clearly visible action buttons */
     .btn {
       border: 1.5px solid var(--border);
       background: var(--surface-alt);
@@ -405,7 +396,7 @@
       background: var(--surface-alt);
       color: var(--muted);
       border-color: var(--border);
-      opacity: 0.65;
+      opacity: 0.5;
       cursor: not-allowed;
     }
 
@@ -462,7 +453,6 @@
       border-radius: 12px;
     }
 
-    /* Modals */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -583,7 +573,6 @@
       </div>
     </header>
 
-    <!-- Dynamically populated from DynamoDB -->
     <nav class="lab-tabs" id="lab-tabs"></nav>
 
     <section class="stats">
@@ -625,7 +614,7 @@
   <div class="modal-backdrop" id="auth-modal">
     <div class="modal">
       <h2>Student Verification</h2>
-      <p>Sign in with your Roll Number and a 4-digit PIN so only you can change or free your PC.</p>
+      <p>Sign in with your Roll Number and a 4-digit PIN. Each Roll Number can hold only 1 active PC at a time.</p>
 
       <div class="field">
         <label for="login-name">Your Name</label>
@@ -696,7 +685,6 @@
     let modalState = { pcId: null, mode: null };
     let currentUser = loadUser();
 
-    // Theme
     function applyTheme(theme) {
       document.documentElement.setAttribute("data-theme", theme);
       const btn = document.getElementById("theme-toggle");
@@ -711,15 +699,13 @@
 
     applyTheme(localStorage.getItem(THEME_KEY) || "light");
 
-    // Toast
     function showToast(msg) {
       const t = document.getElementById("toast");
       t.textContent = msg;
       t.classList.add("show");
-      setTimeout(() => t.classList.remove("show"), 2600);
+      setTimeout(() => t.classList.remove("show"), 2800);
     }
 
-    // Auth
     function loadUser() {
       try {
         const raw = localStorage.getItem(USER_KEY);
@@ -783,7 +769,6 @@
       return true;
     }
 
-    // Dynamically build Lab Tabs from DynamoDB data
     function renderLabTabs() {
       const tabs = document.getElementById("lab-tabs");
       const uniqueLabs = [];
@@ -812,7 +797,6 @@
       render();
     }
 
-    // Read master PC list from DynamoDB via Lambda (GET)
     async function loadFromCloud() {
       const syncEl = document.getElementById("sync-status");
       if (!API_URL) {
@@ -839,17 +823,24 @@
       }
     }
 
-    // Save a single PC update back to DynamoDB via Lambda (POST)
     async function savePCToCloud(pc) {
-      if (!API_URL) return;
+      if (!API_URL) return false;
       try {
-        await fetch(API_URL, {
+        const res = await fetch(API_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(pc),
         });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          showToast(errData.error || "Update rejected by server.");
+          await loadFromCloud();
+          return false;
+        }
+        return true;
       } catch (e) {
         showToast("Failed to save update to DynamoDB.");
+        return false;
       }
     }
 
@@ -857,6 +848,17 @@
       if (pc.status === "FREE") return true;
       if (!currentUser) return false;
       return pc.ownerRoll === currentUser.roll;
+    }
+
+    function verifyPinForAction(pc, actionLabel) {
+      if (!requireAuth()) return false;
+      const entered = prompt(`Enter your 4-digit PIN to set ${pc.pc_id} to ${actionLabel}:`);
+      if (entered === null) return false;
+      if (entered.trim() !== currentUser.pin) {
+        showToast("Incorrect PIN. Action cancelled.");
+        return false;
+      }
+      return true;
     }
 
     async function updateStatus(pcId, status, extra = {}) {
@@ -869,24 +871,46 @@
         return;
       }
 
-      if (status === "FREE") {
-        pc.status = "FREE";
-        pc.ownerName = "";
-        pc.ownerRoll = "";
-        pc.note = "";
-        pc.breakUntil = null;
-        showToast(`${pcId} is now Free.`);
-      } else {
-        pc.status = status;
-        pc.ownerName = currentUser.name;
-        pc.ownerRoll = currentUser.roll;
-        pc.note = extra.note || "";
-        pc.breakUntil = extra.breakUntil || null;
-        showToast(`${pcId} updated to ${status.replace("_", " ")}.`);
+      if (status !== "FREE") {
+        const existingPC = pcs.find(
+          (p) =>
+            p.pc_id !== pcId &&
+            p.status !== "FREE" &&
+            p.ownerRoll === currentUser.roll
+        );
+        if (existingPC) {
+          showToast(`You already have ${existingPC.pc_id} active. Free it first!`);
+          return;
+        }
       }
 
-      render();
-      await savePCToCloud(pc);
+      const label = status.replace("_", " ");
+      if (!verifyPinForAction(pc, label)) return;
+
+      const updatedPC = { ...pc };
+      if (status === "FREE") {
+        updatedPC.status = "FREE";
+        updatedPC.ownerName = "";
+        updatedPC.ownerRoll = "";
+        updatedPC.ownerPin = currentUser.pin; // sent so Lambda can verify ownership
+        updatedPC.note = "";
+        updatedPC.breakUntil = null;
+      } else {
+        updatedPC.status = status;
+        updatedPC.ownerName = currentUser.name;
+        updatedPC.ownerRoll = currentUser.roll;
+        updatedPC.ownerPin = currentUser.pin;
+        updatedPC.note = extra.note || "";
+        updatedPC.breakUntil = extra.breakUntil || null;
+      }
+
+      const ok = await savePCToCloud(updatedPC);
+      if (ok) {
+        if (status === "FREE") updatedPC.ownerPin = "";
+        Object.assign(pc, updatedPC);
+        render();
+        showToast(status === "FREE" ? `${pcId} is now Free.` : `${pcId} updated to ${label}.`);
+      }
     }
 
     function openActionModal(pcId, mode) {
@@ -911,6 +935,7 @@
     }
 
     document.getElementById("action-confirm").addEventListener("click", () => {
+      closeModal("action-modal");
       if (modalState.mode === "ON_BREAK") {
         const mins = Number(document.getElementById("duration-select").value);
         updateStatus(modalState.pcId, "ON_BREAK", {
@@ -920,7 +945,6 @@
         const slot = document.getElementById("slot-select").value;
         updateStatus(modalState.pcId, "RESERVED", { note: slot });
       }
-      closeModal("action-modal");
     });
 
     function openModal(id) {
@@ -941,15 +965,14 @@
     function render() {
       const now = Date.now();
 
-      // Auto-release expired breaks in DynamoDB too
       pcs.forEach((pc) => {
         if (pc.status === "ON_BREAK" && pc.breakUntil && pc.breakUntil <= now) {
           pc.status = "FREE";
           pc.ownerName = "";
           pc.ownerRoll = "";
+          pc.ownerPin = "";
           pc.note = "";
           pc.breakUntil = null;
-          savePCToCloud(pc);
         }
       });
 
@@ -999,9 +1022,9 @@
             actionHtml = `
               <div class="actions">
                 <button class="btn btn-free" onclick="updateStatus('${pc.pc_id}', 'FREE')" ${pc.status === "FREE" ? "disabled" : ""}>Free</button>
-                <button class="btn btn-use" onclick="updateStatus('${pc.pc_id}', 'IN_USE')">In Use</button>
-                <button class="btn btn-break" onclick="openActionModal('${pc.pc_id}', 'ON_BREAK')">On Break</button>
-                <button class="btn btn-reserve" onclick="openActionModal('${pc.pc_id}', 'RESERVED')">Reserve</button>
+                <button class="btn btn-use" onclick="updateStatus('${pc.pc_id}', 'IN_USE')" ${pc.status === "IN_USE" ? "disabled" : ""}>In Use</button>
+                <button class="btn btn-break" onclick="openActionModal('${pc.pc_id}', 'ON_BREAK')" ${pc.status === "ON_BREAK" ? "disabled" : ""}>On Break</button>
+                <button class="btn btn-reserve" onclick="openActionModal('${pc.pc_id}', 'RESERVED')" ${pc.status === "RESERVED" ? "disabled" : ""}>Reserve</button>
               </div>
             `;
           }
