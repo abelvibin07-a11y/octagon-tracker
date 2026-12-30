@@ -673,7 +673,7 @@
   <div class="toast" id="toast"></div>
 
   <script>
-    // PASTE your AWS Lambda Function URL inside the quotes below:
+    
     const API_URL = "https://ldg7f66kixcvkg422u24eeb4fm0xtiuy.lambda-url.ap-south-1.on.aws/";
 
     const USER_KEY = "octagon_user_v1";
@@ -683,6 +683,7 @@
     let activeLab = "ALL";
     let activeFilter = "ALL";
     let modalState = { pcId: null, mode: null };
+    let isSaving = false;
     let currentUser = loadUser();
 
     function applyTheme(theme) {
@@ -806,11 +807,13 @@
         return;
       }
 
+      if (isSaving) return;
+
       try {
         const res = await fetch(API_URL);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
-        if (Array.isArray(data)) {
+        if (Array.isArray(data) && !isSaving) {
           pcs = data;
           const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
           syncEl.textContent = `● Synced with DynamoDB (${nowStr})`;
@@ -834,12 +837,11 @@
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           showToast(errData.error || "Update rejected by server.");
-          await loadFromCloud();
           return false;
         }
         return true;
       } catch (e) {
-        showToast("Failed to save update to DynamoDB.");
+        showToast("Network error: could not save to DynamoDB.");
         return false;
       }
     }
@@ -887,29 +889,43 @@
       const label = status.replace("_", " ");
       if (!verifyPinForAction(pc, label)) return;
 
-      const updatedPC = { ...pc };
+      const backup = { ...pc };
+
+      const payload = { ...pc };
       if (status === "FREE") {
-        updatedPC.status = "FREE";
-        updatedPC.ownerName = "";
-        updatedPC.ownerRoll = "";
-        updatedPC.ownerPin = currentUser.pin; // sent so Lambda can verify ownership
-        updatedPC.note = "";
-        updatedPC.breakUntil = null;
+        payload.status = "FREE";
+        payload.ownerName = "";
+        payload.ownerRoll = "";
+        payload.ownerPin = currentUser.pin;
+        payload.note = "";
+        payload.breakUntil = null;
+        Object.assign(pc, { ...payload, ownerPin: "" });
       } else {
-        updatedPC.status = status;
-        updatedPC.ownerName = currentUser.name;
-        updatedPC.ownerRoll = currentUser.roll;
-        updatedPC.ownerPin = currentUser.pin;
-        updatedPC.note = extra.note || "";
-        updatedPC.breakUntil = extra.breakUntil || null;
+        payload.status = status;
+        payload.ownerName = currentUser.name;
+        payload.ownerRoll = currentUser.roll;
+        payload.ownerPin = currentUser.pin;
+        payload.note = extra.note || "";
+        payload.breakUntil = extra.breakUntil || null;
+        Object.assign(pc, payload);
       }
 
-      const ok = await savePCToCloud(updatedPC);
+      const syncEl = document.getElementById("sync-status");
+      syncEl.textContent = "⏳ Saving to DynamoDB...";
+      render();
+
+      isSaving = true;
+      const ok = await savePCToCloud(payload);
+      isSaving = false;
+
       if (ok) {
-        if (status === "FREE") updatedPC.ownerPin = "";
-        Object.assign(pc, updatedPC);
-        render();
+        const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        syncEl.textContent = `● Synced with DynamoDB (${nowStr})`;
         showToast(status === "FREE" ? `${pcId} is now Free.` : `${pcId} updated to ${label}.`);
+      } else {
+        Object.assign(pc, backup);
+        render();
+        syncEl.textContent = "⚠️ Sync failed — reverted";
       }
     }
 
