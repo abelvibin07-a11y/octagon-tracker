@@ -673,7 +673,7 @@
   <div class="toast" id="toast"></div>
 
   <script>
-    
+   
     const API_URL = "https://ldg7f66kixcvkg422u24eeb4fm0xtiuy.lambda-url.ap-south-1.on.aws/";
 
     const USER_KEY = "octagon_user_v1";
@@ -873,6 +873,11 @@
         return;
       }
 
+      if (status === "ON_BREAK" && pc.status !== "IN_USE") {
+        showToast("You can only set a computer to On Break while it is In Use.");
+        return;
+      }
+
       if (status !== "FREE") {
         const existingPC = pcs.find(
           (p) =>
@@ -934,6 +939,11 @@
       const pc = pcs.find((p) => p.pc_id === pcId);
       if (!canModifyPC(pc)) {
         showToast(`Locked by ${pc.ownerName} (${pc.ownerRoll}).`);
+        return;
+      }
+
+      if (mode === "ON_BREAK" && pc.status !== "IN_USE") {
+        showToast("You can only set a computer to On Break while it is In Use.");
         return;
       }
 
@@ -1039,7 +1049,7 @@
               <div class="actions">
                 <button class="btn btn-free" onclick="updateStatus('${pc.pc_id}', 'FREE')" ${pc.status === "FREE" ? "disabled" : ""}>Free</button>
                 <button class="btn btn-use" onclick="updateStatus('${pc.pc_id}', 'IN_USE')" ${pc.status === "IN_USE" ? "disabled" : ""}>In Use</button>
-                <button class="btn btn-break" onclick="openActionModal('${pc.pc_id}', 'ON_BREAK')" ${pc.status === "ON_BREAK" ? "disabled" : ""}>On Break</button>
+                <button class="btn btn-break" onclick="openActionModal('${pc.pc_id}', 'ON_BREAK')" ${pc.status !== "IN_USE" ? "disabled" : ""}>On Break</button>
                 <button class="btn btn-reserve" onclick="openActionModal('${pc.pc_id}', 'RESERVED')" ${pc.status === "RESERVED" ? "disabled" : ""}>Reserve</button>
               </div>
             `;
